@@ -1,5 +1,6 @@
 // Aba Resumo: reproduz a aba Resumo da planilha — tabela de custos e despesas por rubrica
-// (à esquerda) e o Relatório de Aporte (à direita). Tudo segue o mês da data-base.
+// e, em cima, o Relatório de Aporte (modelo "aporte") ou os cards do controle de custos
+// (modelo "custos"). Tudo segue o mês da data-base.
 // Os gráficos ficam na aba Dashboards.
 import { abrirRubrica } from './rubrica_card.js';
 import { editarViabilidade } from './viabilidade.js';
@@ -280,6 +281,73 @@ function editarCronograma(d, recarregar) {
   desenhar();
 }
 
+// ------------------------------------------------------------------ Controle de custos (obras sem investidor)
+// No modelo "custos" os cards de aporte dão lugar a: consumo da viabilidade, rubricas em alerta
+// e gasto do mês. Os números vêm prontos do backend (bloco `custos` do Resumo).
+const NIVEL_ALERTA = {
+  sem_viabilidade: ['b-error', 'Sem viabilidade'], estourou: ['b-error', 'Estourou'], atencao: ['b-warning', 'Atenção'],
+};
+const MAX_ALERTAS = 6;
+
+function barraConsumo(pct) {
+  const largura = Math.max(0, Math.min(1, pct || 0)) * 100;
+  return `<div class="barra barra-consumo ${pct > 1 ? 'excedido' : ''}"><i style="width:${largura}%"></i></div>`;
+}
+
+function blocoConsumo(d) {
+  const { total, custo, despesa } = d.custos.consumo;
+  const grupo = (rotulo, g) => par(rotulo, `${g.pct == null ? '—' : fmt.pct(g.pct)} · ${moeda(g.realizado)}`, 'sub-par');
+  return `<section class="card bloco-aporte destaque-aporte">
+    <header class="bloco-topo"><p class="sub">Consumo da viabilidade</p>
+      ${info('Realizado = tudo o que já foi pago (até o mês anterior + no mês), a mesma conta do "% Consumido" da tabela. Saldo a gastar = viabilidade − realizado. As contas a pagar ainda não entram no realizado.')}</header>
+    <div class="heroi-linha"><p class="numero-heroi">${total.pct == null ? '—' : fmt.pct(total.pct)}</p>
+      <span class="muted consumo-de">${moeda(total.realizado)} de ${moeda(total.viabilidade)}</span></div>
+    ${barraConsumo(total.pct)}
+    <div class="extrato">
+      ${par('Viabilidade (EVE)', moeda(total.viabilidade))}
+      ${par('Realizado (pago)', moeda(total.realizado))}
+      ${grupo('Custos', custo)}${grupo('Despesas', despesa)}
+      ${par('Contas a pagar em aberto', moeda(total.a_pagar))}
+      ${par('Saldo a gastar', moeda(total.saldo), `forte ${total.saldo < 0 ? 'negativo' : 'destaque'}`)}
+    </div>
+  </section>`;
+}
+
+function blocoAlertas(d) {
+  const { alertas, limite_atencao: limite } = d.custos;
+  const lista = alertas.slice(0, MAX_ALERTAS).map((a) => {
+    const [classe, rotulo] = NIVEL_ALERTA[a.nivel];
+    return `<button type="button" class="alerta-rubrica" data-rubrica-alerta="${esc(a.rubrica)}" title="Analisar os lançamentos desta rubrica">
+      <span class="alerta-nome">${esc(a.rubrica)}<small>${moeda(a.realizado)}${a.viabilidade ? ` de ${moeda(a.viabilidade)}` : ''}</small></span>
+      <span class="alerta-valor"><span class="badge ${classe}">${rotulo}</span><b>${a.pct == null ? '' : fmt.pct(a.pct)}</b></span>
+      ${a.viabilidade ? barraConsumo(a.pct) : ''}</button>`;
+  }).join('');
+  const resto = alertas.length - MAX_ALERTAS;
+  return `<section class="card bloco-aporte bloco-alertas">
+    <header class="bloco-topo"><p class="sub">Rubricas em alerta ${alertas.length ? `<span class="badge b-error">${alertas.length}</span>` : ''}</p>
+      ${info(`Atenção: a partir de ${fmt.pct(limite)} da viabilidade já pago. Estourou: acima de 100%. Sem viabilidade: pagamento numa rubrica sem valor previsto.`)}</header>
+    ${alertas.length ? `<div class="lista-alertas">${lista}</div>${resto > 0 ? `<p class="nota">+ ${resto} outra(s) rubrica(s) em alerta na tabela.</p>` : ''}`
+      : `<p class="muted" style="margin:0">Nenhuma rubrica acima de ${fmt.pct(limite)} da viabilidade.</p>`}
+  </section>`;
+}
+
+function blocoGastoMes(d) {
+  const g = d.custos.gasto_mes;
+  const classe = g.diferenca > 0.005 ? 'negativo' : g.diferenca < -0.005 ? 'positivo' : '';
+  return `<section class="card bloco-aporte">
+    <header class="bloco-topo"><p class="sub">Gasto do mês · ${fmt.mesLongo(d.datas.mes_atual)}</p>
+      ${info('Lançado = pago + a pagar com vencimento no mês, nas rubricas que têm linha de projeção. Projetado = o que os setores projetaram para o mês. É a mesma conta de Projeção › Comparativo.')}</header>
+    <p class="numero-heroi menor">${moeda(g.lancado)}</p>
+    <div class="extrato">
+      ${par('Projetado pelos setores', moeda(g.projetado))}
+      ${par('Lançado no mês (pago + a pagar)', moeda(g.lancado))}
+      ${par('pago', moeda(g.pago), 'sub-par')}${par('a pagar', moeda(g.a_pagar), 'sub-par')}
+      ${par(g.diferenca > 0 ? 'Acima do projetado' : 'Abaixo do projetado', moeda(Math.abs(g.diferenca)), `forte ${classe}`)}
+      ${par('Lançado / projetado', g.aderencia == null ? '—' : fmt.pct(g.aderencia))}
+    </div>
+  </section>`;
+}
+
 // ------------------------------------------------------------------ premissas
 async function editarPremissas(recarregar) {
   const { premissas: p } = await api('/obra/parametros');
@@ -334,6 +402,9 @@ async function editarPremissas(recarregar) {
   };
 }
 
+/** Nome do relatório conforme o modelo de controle da obra. */
+const tituloRelatorio = (d) => (d.modelo === 'custos' ? 'Controle de Custos e Despesas' : 'Relatório de Aporte');
+
 // ------------------------------------------------------------------ envio por e-mail
 const separarEmails = (texto) => String(texto || '').split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean);
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -343,10 +414,11 @@ async function enviarPorEmail(relatorio, ctx, d) {
   const { usuario, obra } = ctx;
   const destinatarios = await api('/obra/email/destinatarios');
   const mes = fmt.mesLongo(d.datas.mes_atual);
-  const assunto = `Relatório de Aporte · ${obra.nome} · ${mes}`;
+  const nomeRelatorio = tituloRelatorio(d);
+  const assunto = `${nomeRelatorio} · ${obra.nome} · ${mes}`;
   const mensagem = `Olá,
 
-Segue em anexo o Relatório de Aporte da obra ${obra.nome} referente a ${mes}.
+Segue em anexo o ${nomeRelatorio} da obra ${obra.nome} referente a ${mes}.
 
 Atenciosamente,
 ${usuario.nome || ''}`;
@@ -376,11 +448,11 @@ ${usuario.nome || ''}`;
       const botao = el.querySelector('.foot .primary');
       botao.innerHTML = '<span class="spin"></span>Gerando PDF';
       try {
-        const pdf = await gerarPdfBase64(relatorio);
+        const pdf = await gerarPdfBase64(relatorio, nomeRelatorio);
         botao.innerHTML = '<span class="spin"></span>Enviando';
         const r = await api('/obra/resumo/enviar', { metodo: 'POST', corpo: {
           para, assunto: el.querySelector('[name=assunto]').value, mensagem: el.querySelector('[name=mensagem]').value,
-          nome_arquivo: `Relatório de Aporte - ${obra.nome} - ${mes.replace('/', '-')}.pdf`, pdf_base64: pdf,
+          nome_arquivo: `${nomeRelatorio} - ${obra.nome} - ${mes.replace('/', '-')}.pdf`, pdf_base64: pdf,
         } });
         toast('E-mail enviado', { texto: `Para ${r.enviado_para.join(', ')}` });
       } finally { botao.textContent = 'Enviar'; }
@@ -404,19 +476,24 @@ export async function render(el, ctx) {
   const { usuario, dataBase, recarregar, obra } = ctx;
   el.innerHTML = carregando(10);
   const d = await api(`/obra/resumo?data=${dataBase}`);
+  const custos = d.modelo === 'custos';
+  const podeEditar = usuario.permissoes['premissas.editar'];
+  const cards = custos
+    ? `<section class="relatorio-aporte relatorio-custos" aria-label="Controle de custos">${blocoConsumo(d)}${blocoAlertas(d)}${blocoGastoMes(d)}</section>`
+    : `<section class="relatorio-aporte" aria-label="Relatório de Aporte">
+        ${blocoAporteMes(d)}${blocoCronograma(d, podeEditar)}${blocoConta(d)}
+      </section>`;
   el.innerHTML = `<div class="fade">
     <div class="cabecalho"><div>
-      <div class="eyebrow">Relatório de Aporte · ${esc(obra.nome)}</div><h2>Resumo de Custos e Despesas</h2>
+      <div class="eyebrow">${tituloRelatorio(d)} · ${esc(obra.nome)}</div><h2>Resumo de Custos e Despesas</h2>
       <p>Mês corrente <b>${fmt.mesLongo(d.datas.mes_atual)}</b> · mês de análise ${fmt.mesLongo(d.datas.mes_analise)} · última atualização ${fmt.dataHora(d.ultima_atualizacao)}</p>
     </div><div class="row-flex sem-impressao">
-      ${usuario.permissoes['premissas.editar'] ? `<button class="btn secondary sm" id="viabilidade" title="Viabilidade (EVE) por rubrica de ${esc(obra.nome)}">Viabilidade</button>
-        <button class="btn secondary sm" id="premissas">Premissas</button>` : ''}
+      ${podeEditar ? `<button class="btn secondary sm" id="viabilidade" title="Viabilidade (EVE) por rubrica de ${esc(obra.nome)}">Viabilidade</button>
+        ${custos ? '' : '<button class="btn secondary sm" id="premissas">Premissas</button>'}` : ''}
       ${usuario.permissoes['resumo.enviar'] ? '<button class="btn secondary sm" id="enviar-email">Enviar por e-mail</button>' : ''}
       <button class="btn secondary sm" onclick="window.print()">Imprimir</button></div></div>
     <div class="resumo-planilha">
-      <section class="relatorio-aporte" aria-label="Relatório de Aporte">
-        ${blocoAporteMes(d)}${blocoCronograma(d, usuario.permissoes['premissas.editar'])}${blocoConta(d)}
-      </section>
+      ${cards}
       <div class="resumo-tabela">${tabela(d)}</div>
     </div>
   </div>`;
@@ -424,7 +501,10 @@ export async function render(el, ctx) {
   el.querySelector('#enviar-email')?.addEventListener('click', () => enviarPorEmail(el.querySelector('.fade'), ctx, d));
   el.querySelector('.relatorio-aporte').addEventListener('click', (e) => {
     const botao = e.target.closest('[data-info]');
-    if (botao) abrirInfo(botao);
+    if (botao) return abrirInfo(botao);
+    const alerta = e.target.closest('[data-rubrica-alerta]');
+    const linha = alerta && d.linhas.find((l) => l.rubrica === alerta.dataset.rubricaAlerta);
+    if (linha) abrirRubrica({ linha, dataBase, mesAtual: d.datas.mes_atual });
   });
   // Cabeçalho da tabela congelado logo abaixo da barra do app (que também fica fixa no topo).
   const topoFixo = () => document.documentElement.style.setProperty('--topo-fixo',

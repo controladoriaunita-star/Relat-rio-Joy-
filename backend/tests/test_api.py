@@ -421,7 +421,7 @@ def com_berrini(ambiente):
 def test_lista_de_obras(ambiente):
     obras = cliente(ambiente, "ana.mkt").get("/api/obras").json()
     assert [o["codigo"] for o in obras][:2] == ["evans", "berrini"]
-    assert set(obras[0]) == {"codigo", "nome"}                     # sem configuração para setor
+    assert set(obras[0]) == {"codigo", "nome", "modelo"}           # sem configuração para setor
     completas = cliente(ambiente, "edu.adm").get("/api/obras").json()
     assert completas[0]["empresa_spe"] == 73 and completas[1]["empresa_spe"] == 67
 
@@ -473,6 +473,52 @@ def test_cadastro_de_obra(ambiente):
     assert {s["codigo"] for s in setores} == {"mkt", "proj", "inc"}            # setores padrão criados
     assert adm.post("/api/obras", json={"codigo": "Inválido!", "nome": "X"}).status_code == 422
     assert cliente(ambiente, "dora.dir").post("/api/obras", json={"codigo": "z1", "nome": "Z"}).status_code == 403
+
+
+def test_modelo_de_controle_custos(ambiente):
+    adm = cliente(ambiente, "edu.adm")
+    assert adm.post("/api/obras", json={"codigo": "x-modelo", "nome": "X", "modelo": "outro"}).status_code == 422
+    r = adm.post("/api/obras", json={"codigo": "so-custos", "nome": "Só Custos", "modelo": "custos",
+                                     "participacao_investidor": 0.85, "viabilidade": {"Terreno": 1_000_000}})
+    assert r.status_code == 200 and r.json()["modelo"] == "custos"
+    assert adm.get("/api/obras/so-custos/parametros").json()["premissas"]["participacao_investidor"] == 0
+    resumo = adm.get(f"/api/obras/so-custos/resumo?data={HOJE}").json()
+    assert resumo["modelo"] == "custos"
+    assert resumo["custos"]["consumo"]["total"]["viabilidade"] == 1_000_000
+    assert set(resumo["custos"]["gasto_mes"]) >= {"projetado", "lancado", "diferenca", "aderencia"}
+    # O modelo "aporte" continua igual: sem o bloco de custos
+    evans = adm.get(f"/api/obras/evans/resumo?data={HOJE}").json()
+    assert "custos" not in evans and "modelo" not in evans
+    setor = {o["codigo"]: o["modelo"] for o in cliente(ambiente, "ana.mkt").get("/api/obras").json()}
+    assert setor["so-custos"] == "custos" and setor["evans"] == "aporte"
+    card = next(c for c in adm.get(f"/api/inicio?data={HOJE}").json() if c["codigo"] == "so-custos")
+    assert card["modelo"] == "custos" and card["consumo"]["viabilidade"] == 1_000_000 and "alertas" in card
+    # Editar sem mandar o modelo mantém o atual; o admin pode trocar
+    assert adm.post("/api/obras", json={"codigo": "so-custos", "nome": "Só Custos 2"}).json()["modelo"] == "custos"
+    assert adm.post("/api/obras", json={"codigo": "so-custos", "nome": "Só Custos",
+                                        "modelo": "aporte"}).json()["modelo"] == "aporte"
+    assert "custos" not in adm.get(f"/api/obras/so-custos/resumo?data={HOJE}").json()
+
+
+def test_controle_custos_alertas_e_consumo():
+    from backend.app.servicos import controle_custos
+    linha = lambda rubrica, grupo, viab, pago_ate, pago_mes=0, a_pagar=0: {
+        "rubrica": rubrica, "grupo": grupo, "viabilidade": viab, "pago_ate": pago_ate, "pago_mes": pago_mes,
+        "a_pagar": a_pagar}
+    resumo = {"linhas": [
+        linha("Ok", "custo", 1000, 100), linha("Quase", "custo", 1000, 850, 60),
+        linha("Estourou", "despesa", 100, 90, 30, a_pagar=5), linha("Sem viab", "despesa", 0, 10),
+        linha("Zerada", "despesa", 0, 0), {"rubrica": "Total de Custos", "grupo": "subtotal", "viabilidade": 99},
+        {"rubrica": "Retorno de Aporte Holding", "grupo": "aporte", "pago_ate": 500}]}
+    c = controle_custos(resumo, {"projetado": 200, "incorrido": 250, "pago": 150, "a_pagar": 100})
+    total = c["consumo"]["total"]
+    assert total["viabilidade"] == 2100 and total["realizado"] == 1140 and total["saldo"] == 960
+    assert total["a_pagar"] == 5 and c["consumo"]["custo"]["realizado"] == 1010
+    assert [(a["rubrica"], a["nivel"]) for a in c["alertas"]] == [
+        ("Sem viab", "sem_viabilidade"), ("Estourou", "estourou"), ("Quase", "atencao")]
+    g = c["gasto_mes"]
+    assert g["diferenca"] == 50 and g["aderencia"] == 1.25
+    assert controle_custos(resumo, {})["gasto_mes"]["aderencia"] is None
 
 
 def test_tela_inicial_um_card_por_obra(ambiente):

@@ -12,7 +12,7 @@ import * as apis from './telas/apis.js';
 
 const ABAS = [
   { id: 'resumo', titulo: 'Resumo', tela: resumo, permissao: 'resumo.ver' },
-  { id: 'aportes', titulo: 'Aportes', tela: aportes, permissao: 'resumo.ver' },
+  { id: 'aportes', titulo: 'Aportes', tela: aportes, permissao: 'resumo.ver', modelos: ['aporte'] },
   { id: 'dashboards', titulo: 'Dashboards', tela: dashboards, permissao: 'dashboards.ver' },
   { id: 'painel', titulo: 'Painel', tela: painel, permissao: 'painel.ver' },
   { id: 'projecao', titulo: 'Projeção', tela: projecao, permissao: 'projecao.ver' },
@@ -30,7 +30,9 @@ function lerRota() {
 const rota = (aba, obra = estado.obra?.codigo) => `#${obra}/${aba}`;
 
 const emBreve = (aba) => (estado.usuario.em_breve || []).includes(aba.id);
-const abasVisiveis = () => ABAS.filter((a) => !a.permissao || estado.usuario.permissoes[a.permissao]);
+/** Abas liberadas ao perfil e ao modelo de controle da obra ("aporte" ou "custos"). */
+const abasVisiveis = (obra = estado.obra) => ABAS.filter((a) => (!a.permissao || estado.usuario.permissoes[a.permissao])
+  && (!a.modelos || a.modelos.includes(obra?.modelo || 'aporte')));
 
 // ------------------------------------------------------------------ telas de acesso
 // Sorriso (a curva do "y" da marca) e o "+" azul, como grafismo do painel da marca.
@@ -180,7 +182,7 @@ function atualizarCabecalho(aba) {
 async function renderizar() {
   const conteudo = document.getElementById('conteudo');
   const { obra: codigoObra, aba: idAba } = lerRota();
-  const abas = abasVisiveis();
+  const abas = abasVisiveis(estado.obras.find((o) => o.codigo === codigoObra));
   const aba = codigoObra ? abas.find((a) => a.id === idAba) || abas[0] : null;
   const saindo = estado.abaAtual && (estado.abaAtual !== aba || estado.obra?.codigo !== codigoObra);
   if (saindo && estado.abaAtual.tela.sair && !estado.abaAtual.tela.sair()) {

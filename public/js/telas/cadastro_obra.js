@@ -1,9 +1,21 @@
-// Cadastro de obra em 3 passos: dados principais, viabilidade por rubrica e linhas de projeção.
-// A obra nova recebe o mesmo relatório das demais (mesmas fórmulas); só os dados são dela.
-// Em modo edição (obra existente) abre apenas os dados principais.
+// Cadastro de obra em 4 passos: modelo de controle, dados principais, viabilidade por rubrica e
+// linhas de projeção. A obra nova recebe o mesmo relatório das demais (mesmas fórmulas); só os
+// dados são dela. Em modo edição (obra existente) abre apenas os dados principais, com o modelo.
 import { api, erroToast, esc, fmt, lerNumero, toast } from '../util.js';
 
-const PASSOS = ['Dados principais', 'Viabilidade', 'Linhas de projeção'];
+const PASSOS = ['Modelo de controle', 'Dados principais', 'Viabilidade', 'Linhas de projeção'];
+
+const MODELOS = [
+  { id: 'aporte', titulo: 'Controle de aporte',
+    texto: 'Obra com investidor ou aporte da holding: quanto precisamos aportar para pagar as contas do mês.' },
+  { id: 'custos', titulo: 'Controle de custos e despesas',
+    texto: 'Obra sem investidor: quanto estamos gastando em relação ao previsto na viabilidade.' },
+];
+
+/** Escolha do modelo (cards de opção). */
+const opcoesModelo = (atual) => `<div class="opcoes-linhas opcoes-modelo">${MODELOS.map((m) => `<label class="opcao">
+  <input type="radio" name="modelo" value="${m.id}" ${m.id === atual ? 'checked' : ''} />
+  <span><b>${m.titulo}</b><small>${m.texto}</small></span></label>`).join('')}</div>`;
 
 /** "Joy+ Brooklin" → "joy-brooklin" (código da obra na URL e no banco). */
 const codigoDe = (nome) => nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -15,6 +27,7 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
   const estado = {
     passo: 0,
     dados: {
+      modelo: obra?.modelo || 'aporte',
       nome: obra?.nome || '', codigo: obra?.codigo || '', empresa_spe: obra?.empresa_spe ?? '',
       cliente_investidor: obra?.cliente_investidor ?? '', historico_aporte_investidor: obra?.historico_aporte_investidor || '',
       graph_item_id: obra?.graph_item_id || '', arquivo_excel: obra?.arquivo_excel || '',
@@ -43,12 +56,25 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
   const corpo = overlay.querySelector('.conteudo-passo');
   const botao = (acao) => overlay.querySelector(`[data-acao=${acao}]`);
 
-  // ---------------------------------------------------------------- passo 1: dados principais
+  // ---------------------------------------------------------------- passo 1: modelo de controle
+  function passoModelo() {
+    corpo.innerHTML = `<p>Escolha como esta obra será acompanhada. O fluxo de projeções é o mesmo nos dois modelos.</p>
+      ${opcoesModelo(estado.dados.modelo)}`;
+  }
+
+  function lerModelo() {
+    estado.dados.modelo = corpo.querySelector('[name=modelo]:checked')?.value || 'aporte';
+  }
+
+  // ---------------------------------------------------------------- passo 2: dados principais
   async function passoDados() {
     const d = estado.dados;
+    const custos = d.modelo === 'custos';
     const campo = (nome, rotulo, valor, extra = '', ajuda = '') => `<div class="field"><label>${rotulo}</label>
       <input name="${nome}" value="${esc(valor ?? '')}" ${extra} />${ajuda ? `<small>${ajuda}</small>` : ''}</div>`;
-    corpo.innerHTML = `<div class="grid form-obra">
+    corpo.innerHTML = `${edicao ? `<div class="campo-modelo"><p class="sub">Modelo de controle</p>${opcoesModelo(d.modelo)}
+        <p class="nota">Trocar o modelo muda o Resumo e as abas da obra; os dados e a projeção continuam.</p></div>` : ''}
+      <div class="grid form-obra">
         ${campo('nome', 'Nome da obra', d.nome, 'placeholder="Ex.: Brooklin" required')}
         ${campo('codigo', 'Código (na URL e no banco)', d.codigo, edicao ? 'disabled' : 'placeholder="gerado a partir do nome"',
           edicao ? 'Não muda depois de criado' : 'Letras minúsculas, números e hífen')}
@@ -56,9 +82,9 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
           <select name="graph_item_id"><option value="">Carregando arquivos…</option></select>
           <small>Mesmo modelo do arquivo da Evans (BD´s_JOY_&lt;OBRA&gt;).</small></div>
         ${campo('empresa_spe', 'Empresa SPE (código no UAU)', d.empresa_spe, 'inputmode="numeric" placeholder="Ex.: 67"')}
-        <label class="row-flex campo-largo" style="gap:8px"><input type="checkbox" name="com_investidor" ${d.com_investidor ? 'checked' : ''} />
+        <label class="row-flex campo-largo bloco-investidor" style="gap:8px" ${custos ? 'hidden' : ''}><input type="checkbox" name="com_investidor" ${d.com_investidor ? 'checked' : ''} />
           Obra com investidor <span class="muted">(sem investidor, o aporte é 100% Joy+)</span></label>
-        <div class="campo-largo grid form-obra campos-investidor" ${d.com_investidor ? '' : 'hidden'}>
+        <div class="campo-largo grid form-obra campos-investidor" ${d.com_investidor && !custos ? '' : 'hidden'}>
           ${edicao ? '' : campo('participacao_investidor', 'Investidor (% do aporte)', d.participacao_investidor, 'inputmode="decimal"', 'A Joy+ fica com o restante. Depois, ajuste em Resumo › Premissas.')}
           ${campo('cliente_investidor', 'Cliente investidor (Recebidas)', d.cliente_investidor, 'inputmode="numeric"', 'Código do cliente cujos recebimentos são aporte')}
           ${campo('historico_aporte_investidor', 'Histórico do aporte (Controle Entradas)', d.historico_aporte_investidor, '', 'Texto exato do lançamento de aporte do investidor')}
@@ -78,9 +104,14 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
     const codigo = corpo.querySelector('[name=codigo]');
     nome.addEventListener('input', () => { if (!estado.codigoManual) codigo.value = codigoDe(nome.value); });
     codigo.addEventListener('input', () => { estado.codigoManual = true; });
-    corpo.querySelector('[name=com_investidor]').addEventListener('change', (e) => {
-      corpo.querySelector('.campos-investidor').hidden = !e.target.checked;
-    });
+    const investidor = corpo.querySelector('[name=com_investidor]');
+    const mostrarInvestidor = () => {
+      const semInvestidor = corpo.querySelector('[name=modelo]:checked')?.value === 'custos' || (!edicao && custos);
+      corpo.querySelector('.bloco-investidor').hidden = semInvestidor;
+      corpo.querySelector('.campos-investidor').hidden = semInvestidor || !investidor.checked;
+    };
+    investidor.addEventListener('change', mostrarInvestidor);
+    corpo.querySelectorAll('[name=modelo]').forEach((r) => r.addEventListener('change', mostrarInvestidor));
     nome.focus();
 
     const seletor = corpo.querySelector('[name=graph_item_id]');
@@ -100,9 +131,10 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
   function lerDados() {
     const v = (nome) => corpo.querySelector(`[name=${nome}]`)?.value.trim() ?? '';
     const d = estado.dados;
+    if (edicao) d.modelo = corpo.querySelector('[name=modelo]:checked')?.value || d.modelo;
     Object.assign(d, {
       nome: v('nome'), codigo: edicao ? d.codigo : v('codigo'), graph_item_id: v('graph_item_id'),
-      com_investidor: corpo.querySelector('[name=com_investidor]').checked,
+      com_investidor: d.modelo !== 'custos' && corpo.querySelector('[name=com_investidor]').checked,
       participacao_investidor: edicao ? d.participacao_investidor : lerNumero(v('participacao_investidor')),
       empresa_spe: v('empresa_spe'), cliente_investidor: v('cliente_investidor'),
       historico_aporte_investidor: v('historico_aporte_investidor'), arquivo_excel: v('arquivo_excel'),
@@ -119,7 +151,7 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
     }
   }
 
-  // ---------------------------------------------------------------- passo 2: viabilidade
+  // ---------------------------------------------------------------- passo 3: viabilidade
   /** Valor do campo; se o texto não foi alterado, usa o valor completo guardado (sem perder casas). */
   const valorDoCampo = (input) => {
     const exato = Number(input.dataset.exato || 0);
@@ -181,7 +213,7 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
     }
   }
 
-  // ---------------------------------------------------------------- passo 3: linhas de projeção
+  // ---------------------------------------------------------------- passo 4: linhas de projeção
   async function passoLinhas() {
     corpo.innerHTML = `<p>Setores e linhas de projeção da obra (cada linha soma em uma rubrica do relatório).
         Podem ser ajustados depois em Projeção › Setores e linhas.</p>
@@ -210,9 +242,11 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
   async function salvar() {
     const d = estado.dados;
     const { com_investidor: comInvestidor, participacao_investidor: pct, ...dados } = d;
+    // No controle de custos os campos do investidor ficam guardados (voltando ao controle de aporte, seguem lá).
+    const guardarInvestidor = comInvestidor || d.modelo === 'custos';
     const corpoPedido = { ...dados, empresa_spe: d.empresa_spe || null,
-      cliente_investidor: (comInvestidor && d.cliente_investidor) || null,
-      historico_aporte_investidor: (comInvestidor && d.historico_aporte_investidor) || null, graph_item_id: d.graph_item_id || null,
+      cliente_investidor: (guardarInvestidor && d.cliente_investidor) || null,
+      historico_aporte_investidor: (guardarInvestidor && d.historico_aporte_investidor) || null, graph_item_id: d.graph_item_id || null,
       arquivo_excel: d.arquivo_excel || null };
     if (!edicao) corpoPedido.participacao_investidor = comInvestidor ? pct / 100 : 0;
     if (!edicao) Object.assign(corpoPedido, { viabilidade: estado.viabilidade, linhas_de: estado.linhasDe,
@@ -251,8 +285,8 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
   }
 
   // ---------------------------------------------------------------- navegação entre passos
-  const telas = [passoDados, passoViabilidade, passoLinhas];
-  const leituras = [lerDados, lerViabilidade, () => {}];
+  const telas = edicao ? [passoDados] : [passoModelo, passoDados, passoViabilidade, passoLinhas];
+  const leituras = edicao ? [lerDados] : [lerModelo, lerDados, lerViabilidade, () => {}];
   const ultimo = () => (edicao ? 0 : PASSOS.length - 1);
 
   async function mostrar() {

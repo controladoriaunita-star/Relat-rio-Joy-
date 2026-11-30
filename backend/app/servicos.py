@@ -33,7 +33,7 @@ from .motor.aportes import aportes_ate
 from .motor.base import Base, LinhaProjecao
 from .motor.painel import calcular_painel
 from .motor.resumo import calcular_resumo, lancamentos_da_rubrica, saldo_fim_de_mes
-from .obras import CODIGO_VALIDO, OBRA_PADRAO, OBRAS_PADRAO, Obra
+from .obras import CODIGO_VALIDO, MODELO_PADRAO, MODELOS, OBRA_PADRAO, OBRAS_PADRAO, Obra
 
 TIPO_PROJETADO = "Projetado"
 TIPO_PROJETADO_TOTAL = "Projetado Total"
@@ -133,17 +133,23 @@ class Servico:
             raise ErroNegocio("Informe o nome da obra.")
         inteiro = lambda chave: int(dados[chave]) if dados.get(chave) not in (None, "") else None
         texto = lambda chave: str(dados[chave]).strip() or None if dados.get(chave) is not None else None
+        anterior = next((o for o in self.obras(incluir_inativas=True) if o.codigo == codigo), None)
+        modelo = dados.get("modelo") or (anterior.modelo if anterior else MODELO_PADRAO)
+        if modelo not in MODELOS:
+            raise ErroNegocio("Modelo de controle inválido.")
         try:
             obra = Obra(codigo, nome, empresa_spe=inteiro("empresa_spe"), cliente_investidor=inteiro("cliente_investidor"),
                         historico_aporte_investidor=texto("historico_aporte_investidor"),
                         graph_item_id=texto("graph_item_id"), arquivo_excel=texto("arquivo_excel"),
                         abas={k: str(v).strip() for k, v in (dados.get("abas") or {}).items()
                               if k in FONTES_POR_CODIGO and str(v or "").strip()},
-                        ordem=int(dados.get("ordem") or 0), ativo=bool(dados.get("ativo", True)))
+                        ordem=int(dados.get("ordem") or 0), ativo=bool(dados.get("ativo", True)), modelo=modelo)
         except (TypeError, ValueError) as erro:
             raise ErroNegocio("Empresa, cliente e ordem precisam ser números inteiros.") from erro
         nova = not self.banco.um("SELECT 1 FROM obras WHERE codigo = ?", codigo)
         participacao = dados.get("participacao_investidor")
+        if nova and modelo == "custos":
+            participacao = 0                   # controle de custos: obra sem investidor
         if participacao is not None:
             try:
                 participacao = float(participacao)
@@ -177,7 +183,7 @@ class Servico:
             if linhas_de != "padrao":
                 servico_obra.copiar_linhas_de(self.obra(linhas_de))
         servico_obra.inicializar()
-        if nova and dados.get("participacao_investidor") is not None:
+        if nova and participacao is not None:
             # Obra sem investidor: 0 (o aporte é 100% Joy+).
             servico_obra.salvar_premissas({"participacao_investidor": participacao}, autor)
         self._semear_permissoes()
@@ -198,7 +204,7 @@ class Servico:
         cards = []
         for obra in self.obras():
             card = {"codigo": obra.codigo, "nome": obra.nome, "empresa_spe": obra.empresa_spe,
-                    "arquivo": bool(obra.graph_item_id)}
+                    "arquivo": bool(obra.graph_item_id), "modelo": obra.modelo}
             try:
                 servico_obra = self.obra(obra.codigo)
                 resumo = servico_obra.calcular("resumo", hoje)
@@ -214,6 +220,10 @@ class Servico:
                     "pendentes": sum(len(r.pendentes) for r in resultados.values()),
                     "com_dados": any(r.linhas_lidas for r in resultados.values()),
                     "ultima_atualizacao": resumo["ultima_atualizacao"]})
+                if obra.modelo == "custos":
+                    custos = controle_custos(resumo, {})
+                    card.update({"consumo": custos["consumo"]["total"], "alertas": len(custos["alertas"]),
+                                 "gasto_mes": resumo["total"].get("total_mes")})
             except Exception as erro:          # noqa: BLE001 — o card mostra o erro, a tela segue
                 card["erro"] = str(erro)[:200]
             cards.append(card)
@@ -316,6 +326,46 @@ class Servico:
         """Ações da obra e as globais (usuários, permissões, obras)."""
         return self.banco.todos("SELECT * FROM historico WHERE obra = ? OR obra IS NULL ORDER BY id DESC LIMIT ?",
                                 obra, min(limite, 1000))
+
+
+# Modelo "custos": rubrica em alerta a partir de 90% da viabilidade consumida; acima de 100% estourou.
+ALERTA_ATENCAO = 0.9
+
+
+def controle_custos(resumo: dict, gasto_mes: dict) -> dict:
+    """Cards do modelo de controle de custos, a partir das linhas do Resumo.
+
+    Realizado = pago até o mês anterior + pago no mês (a mesma conta do "% Consumido" da
+    tabela). Saldo a gastar = viabilidade − realizado. O gasto do mês compara o projetado
+    pelos setores no mês com o lançado (pago + a pagar), como em Projeção › Comparativo.
+    """
+    def consumo(linhas: list[dict]) -> dict:
+        viabilidade = sum(l.get("viabilidade") or 0 for l in linhas)
+        realizado = sum((l.get("pago_ate") or 0) + (l.get("pago_mes") or 0) for l in linhas)
+        return {"viabilidade": viabilidade, "realizado": realizado,
+                "a_pagar": sum(l.get("a_pagar") or 0 for l in linhas),
+                "saldo": viabilidade - realizado, "pct": realizado / viabilidade if viabilidade else None}
+
+    rubricas = [l for l in resumo["linhas"] if l["grupo"] in ("despesa", "custo")]
+    alertas = []
+    for l in rubricas:
+        c = consumo([l])
+        if c["viabilidade"] <= 0:
+            if c["realizado"] > 0.005:          # gasto numa rubrica sem viabilidade
+                alertas.append({"rubrica": l["rubrica"], "grupo": l["grupo"], **c, "nivel": "sem_viabilidade"})
+        elif c["pct"] >= ALERTA_ATENCAO:
+            alertas.append({"rubrica": l["rubrica"], "grupo": l["grupo"], **c,
+                            "nivel": "estourou" if c["pct"] > 1 else "atencao"})
+    alertas.sort(key=lambda a: (a["nivel"] != "sem_viabilidade", -(a["pct"] or 0)))
+    projetado, lancado = gasto_mes.get("projetado") or 0, gasto_mes.get("incorrido") or 0
+    return {
+        "consumo": {"total": consumo(rubricas), "custo": consumo([l for l in rubricas if l["grupo"] == "custo"]),
+                    "despesa": consumo([l for l in rubricas if l["grupo"] == "despesa"])},
+        "alertas": alertas, "limite_atencao": ALERTA_ATENCAO,
+        "gasto_mes": {"projetado": projetado, "lancado": lancado, "pago": gasto_mes.get("pago") or 0,
+                      "a_pagar": gasto_mes.get("a_pagar") or 0, "diferenca": lancado - projetado,
+                      "aderencia": lancado / projetado if projetado else None},
+    }
 
 
 def criar_papel(con, chave: str, nome: str, descricao: str, permissoes: list[str]) -> None:
@@ -558,7 +608,7 @@ class ServicoObra:
             raise ErroNegocio(f"No máximo {MAX_DESTINATARIOS} destinatários por envio.")
         if not pdf.startswith(b"%PDF"):
             raise ErroNegocio("O anexo não é um PDF.")
-        assunto = " ".join(assunto.split())[:200] or f"Relatório de Aporte · {self.obra.nome}"
+        assunto = " ".join(assunto.split())[:200] or f"{'Controle de Custos e Despesas' if self.obra.modelo == 'custos' else 'Relatório de Aporte'} · {self.obra.nome}"
         nome_arquivo = re.sub(r'[\\/:*?"<>|]+', "-", nome_arquivo.strip())[:120] or "Relatorio de Aporte.pdf"
         if not nome_arquivo.lower().endswith(".pdf"):
             nome_arquivo += ".pdf"
@@ -888,6 +938,14 @@ class ServicoObra:
         return {"mes": mes, "setor": codigo_setor or None, "projetado": projetado, "incorrido": incorrido,
                 "totais": {"projetado": sum(p["valor"] for p in projetado), "incorrido": total_incorrido,
                            "pago": pago, "a_pagar": total_incorrido - pago}}
+
+    def resumo(self, hoje: date) -> dict:
+        """Resumo da obra; no modelo "custos" vem também o bloco do controle de custos."""
+        resumo = self.calcular("resumo", hoje)
+        if self.obra.modelo != "custos":
+            return resumo
+        gasto = self.comparativo_projecao(resumo["datas"]["mes_atual"], None)["totais"]
+        return {**resumo, "modelo": "custos", "custos": controle_custos(resumo, gasto)}
 
     def dashboards(self, hoje: date) -> dict:
         """Séries da aba Dashboards (ver motor/dashboards.py)."""

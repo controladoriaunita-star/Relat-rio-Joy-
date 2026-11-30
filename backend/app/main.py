@@ -248,7 +248,7 @@ def criar_app(servico: Servico | None = None, verificador: auth.Verificador | No
         """Obras ativas para todos; quem gerencia obras vê também as inativas e a configuração."""
         gestor = auth.permissoes(usuario)["obras.gerenciar"]
         if not gestor:
-            return [{"codigo": o.codigo, "nome": o.nome} for o in servico.obras()]
+            return [{"codigo": o.codigo, "nome": o.nome, "modelo": o.modelo} for o in servico.obras()]
         return [{**o.como_dict(), "fontes": [{"codigo": f.codigo, "titulo": f.titulo, "aba_padrao": f.aba_graph,
                                                "aba": o.aba(f)} for f in FONTES]}
                 for o in servico.obras(incluir_inativas=True)]
@@ -264,7 +264,7 @@ def criar_app(servico: Servico | None = None, verificador: auth.Verificador | No
         cards = servico.painel_inicio(hoje)
         if auth.permissoes(usuario)["resumo.ver"]:
             return cards
-        publicos = ("codigo", "nome", "empresa_spe", "arquivo", "com_dados", "ultima_atualizacao", "erro")
+        publicos = ("codigo", "nome", "modelo", "empresa_spe", "arquivo", "com_dados", "ultima_atualizacao", "erro")
         return [{k: c[k] for k in publicos if k in c} for c in cards]
 
     @app.get("/api/sharepoint/arquivos")
@@ -281,7 +281,7 @@ def criar_app(servico: Servico | None = None, verificador: auth.Verificador | No
     @obra.get("/resumo")
     def resumo(hoje: date = Depends(data_base), so: ServicoObra = Depends(servico_obra),
                _: dict = Depends(exigir("resumo.ver"))):
-        return so.calcular("resumo", hoje)
+        return so.resumo(hoje)
 
     @obra.get("/resumo/lancamentos")
     def lancamentos_resumo(rubrica: str, hoje: date = Depends(data_base), so: ServicoObra = Depends(servico_obra),

@@ -29,6 +29,7 @@ class Obra:
     abas: dict[str, str] = field(default_factory=dict, hash=False, compare=False)
     ordem: int = 0
     ativo: bool = True
+    modelo: str = "aporte"                        # modelo de controle (ver MODELOS)
 
     def aba(self, fonte) -> str:
         """Aba do SharePoint de uma fonte nesta obra."""
@@ -46,6 +47,11 @@ class Obra:
         validos = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in dados.items() if k in validos})
 
+
+# Modelos de controle: "aporte" (obra com aporte de investidor/holding: quanto aportar para
+# pagar as contas) e "custos" (obra sem investidor: gasto × viabilidade). Escolhido no cadastro.
+MODELOS = {"aporte": "Controle de aporte", "custos": "Controle de custos e despesas"}
+MODELO_PADRAO = "aporte"
 
 CODIGO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 

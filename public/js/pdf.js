@@ -5,7 +5,7 @@ const JSPDF = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.
 
 const PAGINA = { largura: 297, altura: 210, lado: 9, topo: 7, base: 9 };   // mm
 const PX_POR_MM = 96 / 25.4;
-const RODAPE = 'Relatório de Aporte · Joy+';
+const RODAPE = 'Relatório de Aporte';
 
 const carregados = {};
 function carregarScript(url) {
@@ -35,7 +35,7 @@ function regrasDeImpressao() {
 }
 
 /** Gera o PDF de `elemento` e devolve o conteúdo em base64 (sem o prefixo data:). */
-export async function gerarPdfBase64(elemento) {
+export async function gerarPdfBase64(elemento, titulo = RODAPE) {
   await Promise.all([carregarScript(HTML2CANVAS), carregarScript(JSPDF)]);
   const larguraUtil = PAGINA.largura - 2 * PAGINA.lado;
   const alturaUtil = PAGINA.altura - PAGINA.topo - PAGINA.base;
@@ -76,7 +76,7 @@ export async function gerarPdfBase64(elemento) {
       recorte.height / pxPorMmTela);
     pdf.setFontSize(7.5);
     pdf.setTextColor(138, 135, 151);
-    pdf.text(RODAPE, PAGINA.lado, PAGINA.altura - 4);
+    pdf.text(`${titulo} · Joy+`, PAGINA.lado, PAGINA.altura - 4);
     pdf.text(`Página ${i + 1} de ${paginas}`, PAGINA.largura - PAGINA.lado, PAGINA.altura - 4, { align: 'right' });
   }
   return pdf.output('datauristring').split(',')[1];

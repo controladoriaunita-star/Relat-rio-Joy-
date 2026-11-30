@@ -2,6 +2,21 @@
 import { api, carregando, ehNumero, esc, fmt } from '../util.js';
 import { abrirCadastro } from './cadastro_obra.js';
 
+/** Card de obra no modelo "controle de custos": consumo da viabilidade no lugar do aporte. */
+function numerosCustos(c) {
+  const k = c.consumo;
+  return `<div class="cartao-obra-aporte">
+      <span class="l">Consumo da viabilidade</span>
+      <span class="v">${k.pct == null ? '—' : fmt.pct(k.pct)}</span>
+      <span class="h">${fmt.moeda(k.realizado)} pagos de ${fmt.moeda(k.viabilidade)}</span>
+    </div>
+    <dl class="cartao-obra-numeros">
+      <div><dt>Gasto do mês</dt><dd>${fmt.moeda(c.gasto_mes)}</dd></div>
+      <div><dt>Saldo a gastar</dt><dd>${fmt.moeda(k.saldo)}</dd></div>
+      <div><dt>Rubricas em alerta</dt><dd>${c.alertas || 0}</dd></div>
+    </dl>`;
+}
+
 function cartaoObra(c, podeGerenciar) {
   const pct = c.viabilidade ? c.pago_total / c.viabilidade : null;
   const situacao = c.erro ? '<span class="badge b-error">Erro ao calcular</span>'
@@ -15,7 +30,8 @@ function cartaoObra(c, podeGerenciar) {
       <div><h3>${esc(c.nome)}</h3><span class="muted">${c.empresa_spe ? `SPE ${esc(c.empresa_spe)}` : 'SPE não informada'}</span></div>
       ${podeGerenciar ? `<button class="btn ghost sm" data-configurar="${esc(c.codigo)}" title="Configurar obra">Configurar</button>` : ''}
     </div>
-    ${c.erro ? `<p class="erro-cartao">${esc(c.erro)}</p>` : !('aporte_total' in c) ? '<p class="muted">Abrir a obra para lançar a projeção do seu setor.</p>' : `
+    ${c.erro ? `<p class="erro-cartao">${esc(c.erro)}</p>` : !('aporte_total' in c) ? '<p class="muted">Abrir a obra para lançar a projeção do seu setor.</p>'
+    : c.modelo === 'custos' && c.consumo ? numerosCustos(c) : `
     <div class="cartao-obra-aporte">
       <span class="l">Aporte necessário · ${fmt.mesLongo(c.mes)}</span>
       <span class="v">${aporte}</span>
