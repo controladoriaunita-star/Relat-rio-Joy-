@@ -2,7 +2,12 @@
 // projetou e os lançamentos da base de custos (Custos SPE e NN's) nas rubricas do setor.
 import { api, carregando, esc, fmt, trocouObra } from '../util.js';
 
-const estado = { mes: null, setor: null, versao: 0 };   // versao: descarta resposta de filtro antigo
+const estado = { mes: null, setor: null, status: '', versao: 0 };   // versao: descarta resposta de filtro antigo
+
+// Segmentador da coluna Status: '' = todos. Mesma regra do backend (só "Pago" conta como pago).
+const STATUS = [['', 'Todos'], ['pago', 'Pago'], ['a_pagar', 'A pagar']];
+const ehPago = (i) => /^pago$/i.test((i.status || '').trim());
+const passaStatus = (i) => !estado.status || (estado.status === 'pago') === ehPago(i);
 
 function tabelaProjetado(d) {
   const linhas = d.projetado.filter((p) => p.valor);
@@ -19,8 +24,10 @@ function tabelaProjetado(d) {
 }
 
 function tabelaIncorrido(d) {
+  const itensFiltrados = d.incorrido.filter(passaStatus);
+  const total = itensFiltrados.reduce((a, i) => a + i.valor, 0);
   const grupos = new Map();
-  for (const i of d.incorrido) grupos.set(i.rubrica, [...(grupos.get(i.rubrica) || []), i]);
+  for (const i of itensFiltrados) grupos.set(i.rubrica, [...(grupos.get(i.rubrica) || []), i]);
   let corpo = '';
   for (const [rubrica, itens] of grupos) {
     corpo += `<tr class="secao"><td class="first">${esc(rubrica)}</td><td colspan="3"></td>
@@ -28,15 +35,18 @@ function tabelaIncorrido(d) {
     corpo += itens.map((i) => `<tr><td class="first">${esc(i.fornecedor || '—')}<span class="rubrica-sub">${esc(i.fonte)} · ${esc(i.processo || '')}</span></td>
       <td class="texto">${esc(i.insumo || '')}</td>
       <td>${fmt.data(i.data)}</td>
-      <td><span class="badge ${/^pago$/i.test(i.status || '') ? 'b-success' : 'b-warning'}">${esc(i.status || '—')}</span></td>
+      <td><span class="badge ${ehPago(i) ? 'b-success' : 'b-warning'}">${esc(i.status || '—')}</span></td>
       <td>${fmt.numero(i.valor)}</td></tr>`).join('');
   }
-  return `<section class="card painel-card">
+  const vazio = d.incorrido.length ? 'Nenhum custo com este status no mês.' : 'Nenhum custo lançado neste mês.';
+  return `<section class="card painel-card" id="comp-incorrido">
     <header><div><p class="sub">Incorrido · base de custos</p>
-      <p class="muted" style="margin:0">Custos SPE e NN's com data de pagamento no mês, nas rubricas ${d.setor ? 'do setor' : 'dos setores'}</p></div></header>
+      <p class="muted" style="margin:0">Custos SPE e NN's com data de pagamento no mês, nas rubricas ${d.setor ? 'do setor' : 'dos setores'}</p></div>
+      <div class="segmentado" role="tablist" aria-label="Filtrar por status">
+        ${STATUS.map(([v, rotulo]) => `<button data-status="${v}" class="${estado.status === v ? 'on' : ''}" aria-selected="${estado.status === v}">${rotulo}</button>`).join('')}</div></header>
     <div class="sheet"><table><thead><tr><th class="first">Fornecedor</th><th style="text-align:left">Insumo</th><th>Data</th><th>Status</th><th>Valor</th></tr></thead>
-      <tbody>${corpo || '<tr><td class="first muted" colspan="5">Nenhum custo lançado neste mês.</td></tr>'}
-      ${d.incorrido.length ? `<tr class="grande"><td class="first">Total</td><td colspan="3"></td><td>${fmt.numero(d.totais.incorrido)}</td></tr>` : ''}</tbody></table></div>
+      <tbody>${corpo || `<tr><td class="first muted" colspan="5">${vazio}</td></tr>`}
+      ${itensFiltrados.length ? `<tr class="grande"><td class="first">Total</td><td colspan="3"></td><td>${fmt.numero(total)}</td></tr>` : ''}</tbody></table></div>
   </section>`;
 }
 
@@ -53,7 +63,7 @@ function caixas(d) {
 /** `topo` é o cabeçalho da aba (com o alternador Grade | Projetado × Incorrido);
  * `aoDesenhar` religa o alternador sempre que o cabeçalho é redesenhado. */
 export async function render(el, opcoes) {
-  if (trocouObra('comparativo')) Object.assign(estado, { mes: null, setor: null });
+  if (trocouObra('comparativo')) Object.assign(estado, { mes: null, setor: null, status: '' });
   const { usuario, dataBase, setores, topo, aoDesenhar } = opcoes;
   const versao = ++estado.versao;
   estado.mes ??= dataBase.slice(0, 7);
@@ -84,4 +94,16 @@ export async function render(el, opcoes) {
   if (versao !== estado.versao || !conteudo) return;
   conteudo.innerHTML = `${caixas(d)}
     <div class="comparativo">${tabelaProjetado(d)}${tabelaIncorrido(d)}</div>`;
+  ligarStatus(conteudo, d);
+}
+
+/** Troca só o card do incorrido: o filtro de status é local, não refaz a consulta. */
+function ligarStatus(conteudo, d) {
+  conteudo.querySelectorAll('#comp-incorrido [data-status]').forEach((b) => {
+    b.onclick = () => {
+      estado.status = b.dataset.status;
+      conteudo.querySelector('#comp-incorrido').outerHTML = tabelaIncorrido(d);
+      ligarStatus(conteudo, d);
+    };
+  });
 }
