@@ -29,6 +29,7 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
     dados: {
       modelo: obra?.modelo || 'aporte',
       nome: obra?.nome || '', codigo: obra?.codigo || '', empresa_spe: obra?.empresa_spe ?? '',
+      obra_holding: obra?.obra_holding || '',
       cliente_investidor: obra?.cliente_investidor ?? '', historico_aporte_investidor: obra?.historico_aporte_investidor || '',
       graph_item_id: obra?.graph_item_id || '', arquivo_excel: obra?.arquivo_excel || '',
       com_investidor: edicao ? Boolean(obra?.cliente_investidor || obra?.historico_aporte_investidor) : true,
@@ -82,6 +83,8 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
           <select name="graph_item_id"><option value="">Carregando arquivos…</option></select>
           <small>Mesmo modelo do arquivo da Evans (BD´s_JOY_&lt;OBRA&gt;).</small></div>
         ${campo('empresa_spe', 'Empresa SPE (código no UAU)', d.empresa_spe, 'inputmode="numeric" placeholder="Ex.: 67"')}
+        ${campo('obra_holding', 'Código da obra na holding (Custos NN\'s)', d.obra_holding, 'placeholder="Ex.: J011N"',
+          'Só entram os Custos NN\'s com este código de obra')}
         <label class="row-flex campo-largo bloco-investidor" style="gap:8px" ${custos ? 'hidden' : ''}><input type="checkbox" name="com_investidor" ${d.com_investidor ? 'checked' : ''} />
           Obra com investidor <span class="muted">(sem investidor, o aporte é 100% Joy+)</span></label>
         <div class="campo-largo grid form-obra campos-investidor" ${d.com_investidor && !custos ? '' : 'hidden'}>
@@ -136,7 +139,7 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
       nome: v('nome'), codigo: edicao ? d.codigo : v('codigo'), graph_item_id: v('graph_item_id'),
       com_investidor: d.modelo !== 'custos' && corpo.querySelector('[name=com_investidor]').checked,
       participacao_investidor: edicao ? d.participacao_investidor : lerNumero(v('participacao_investidor')),
-      empresa_spe: v('empresa_spe'), cliente_investidor: v('cliente_investidor'),
+      empresa_spe: v('empresa_spe'), obra_holding: v('obra_holding'), cliente_investidor: v('cliente_investidor'),
       historico_aporte_investidor: v('historico_aporte_investidor'), arquivo_excel: v('arquivo_excel'),
       ordem: Number(v('ordem') || 0), ativo: edicao ? corpo.querySelector('[name=ativo]')?.checked !== false : true,
       abas: Object.fromEntries((base?.fontes || []).map((f) => [f.codigo, v(`aba_${f.codigo}`)]).filter(([, a]) => a)),
@@ -244,7 +247,7 @@ export function abrirCadastro({ obra = null, obras = [], aoSalvar }) {
     const { com_investidor: comInvestidor, participacao_investidor: pct, ...dados } = d;
     // No controle de custos os campos do investidor ficam guardados (voltando ao controle de aporte, seguem lá).
     const guardarInvestidor = comInvestidor || d.modelo === 'custos';
-    const corpoPedido = { ...dados, empresa_spe: d.empresa_spe || null,
+    const corpoPedido = { ...dados, empresa_spe: d.empresa_spe || null, obra_holding: d.obra_holding || null,
       cliente_investidor: (guardarInvestidor && d.cliente_investidor) || null,
       historico_aporte_investidor: (guardarInvestidor && d.historico_aporte_investidor) || null, graph_item_id: d.graph_item_id || null,
       arquivo_excel: d.arquivo_excel || null };

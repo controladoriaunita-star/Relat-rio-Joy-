@@ -439,10 +439,13 @@ def test_dados_isolados_por_obra(ambiente, com_berrini):
     assert custos(evans)["registros"] == 195 and custos(evans)["pendentes"] == 0
     # Na planilha da Berrini o DePara ainda está #N/A: tudo fica pendente, nada é "classificado como #N/A".
     assert custos(berrini)["registros"] == 0 and custos(berrini)["pendentes"] == 611
-    # O único pago da Berrini hoje vem da aba Custos NN's, que ainda é a cópia da Evans (78 linhas).
+    # A aba Custos NN's da planilha da Berrini ainda é a cópia da Evans (78 linhas da obra J012N):
+    # nenhuma entra na Berrini (código J011N) e a tela mostra o descarte.
     nn = next(f for f in berrini if f["codigo"] == "custos_nn")
-    pago = c.get(f"/api/obras/berrini/resumo?data={HOJE}").json()["total"]["pago_ate"]
-    assert nn["registros"] == 78 and math.isclose(pago, nn["valor_total"], abs_tol=0.01)
+    assert nn["registros"] == 0 and nn["outra_empresa"] == {"obra J012N": 78}
+    assert c.get(f"/api/obras/berrini/resumo?data={HOJE}").json()["total"]["pago_ate"] == 0
+    nn_evans = next(f for f in evans if f["codigo"] == "custos_nn")
+    assert nn_evans["registros"] == 78 and nn_evans["outra_empresa"] == {}
 
 
 def test_projecao_de_uma_obra_nao_afeta_a_outra(ambiente, com_berrini):
@@ -650,10 +653,51 @@ def test_linhas_de_outra_empresa_sao_descartadas():
     r = normalizar("recebidas", linhas, {}, empresa=67)
     assert [x.valor for x in r.registros] == [100.0] and r.outra_empresa == {73: 2}
     assert len(normalizar("recebidas", linhas, {}).registros) == 3       # sem obra: como a planilha
-    # Custos NN's vêm da holding (empresa 10): não filtra
+    # Custos NN's vêm da holding (empresa 10): filtra pelo código da obra na holding
     cab_nn = ["Empresa", "Obra", "NProcesso", "DocFiscal", "DataPagamento", "TotalLiquido", "Status", "Classificação"]
-    nn = [dict(zip(cab_nn, [10, "X", 1, "NF1", "2026-11-10", 50.0, "Pago", "Projetos"]))]
-    assert len(normalizar("custos_nn", nn, {}, empresa=67).registros) == 1
+    nn = [dict(zip(cab_nn, [10, obra, 1, "NF1", "2026-11-10", 50.0, "Pago", "Projetos"])) for obra in ("J011N", "J012N")]
+    r = normalizar("custos_nn", nn, {}, empresa=67, obra_holding="j011n")
+    assert len(r.registros) == 1 and r.outra_empresa == {"obra J012N": 1}
+    sem_codigo = normalizar("custos_nn", nn, {}, empresa=67)          # obra sem código: nenhuma linha NN entra
+    assert sem_codigo.registros == [] and sem_codigo.outra_empresa == {"obra sem código na holding": 2}
+    assert len(normalizar("custos_nn", nn, {}).registros) == 2           # sem obra: como a planilha
+    # Transferências: só quando a SPE da obra é um dos lados
+    cab_tb = ["Empresa_tb", "EmpresaCred_tb", "Data_tb", "Valor_tb"]
+    tb = [dict(zip(cab_tb, v)) for v in ([10, 67, "2026-11-10", 1.0], [67, 1, "2026-11-10", 2.0],
+                                         [10, 73, "2026-11-10", 4.0])]
+    r = normalizar("transferencias", tb, {}, empresa=67)
+    assert [x.valor for x in r.registros] == [1.0, 2.0] and r.outra_empresa == {"10 → 73": 1}
+
+
+def test_carga_da_planilha_nao_copia_dados_de_outra_obra(ambiente, com_berrini):
+    """A planilha da Berrini traz a Projeção_2, a viabilidade e o DePara da Evans: nada disso entra
+    na Berrini (as obras não compartilham dados); os custos dela (SPE 67) entram normalmente."""
+    ignorados = com_berrini["ignorados"]
+    assert set(ignorados) == {"depara", "viabilidade", "projecao"}
+    assert all("Evans" in motivo for motivo in ignorados.values())
+    banco = ambiente["servico"].banco
+    projecao_berrini = banco.um("SELECT count(*) AS n FROM projecoes p JOIN linhas_projecao l ON l.id = p.linha_id "
+                                "JOIN setores s ON s.id = l.setor_id WHERE s.obra = 'berrini' "
+                                "AND p.atualizado_por = 'migracao'")["n"]
+    assert projecao_berrini == 0
+    assert banco.um("SELECT count(*) AS n FROM depara WHERE obra = 'berrini'")["n"] == 0
+    assert not any(ambiente["servico"].obra("berrini").viabilidade().values())
+    # A Evans continua com os dados dela
+    assert banco.um("SELECT count(*) AS n FROM depara WHERE obra = 'evans'")["n"] > 0
+    assert any(ambiente["servico"].obra("evans").viabilidade().values())
+
+
+def test_obras_existentes_recebem_o_codigo_da_holding(tmp_path):
+    """Banco criado antes do campo: Evans e Berrini ganham o código da obra na holding ao iniciar."""
+    banco = Banco(tmp_path / "antigo.sqlite3")
+    Servico(banco, graph=GraphFalso(), admin=auth.AdminLocal()).inicializar()
+    for codigo in ("evans", "berrini"):
+        config = json.loads(banco.um("SELECT config FROM obras WHERE codigo = ?", codigo)["config"])
+        config.pop("obra_holding")
+        banco.executar("UPDATE obras SET config = ? WHERE codigo = ?", json.dumps(config), codigo)
+    servico = Servico(banco, graph=GraphFalso(), admin=auth.AdminLocal())
+    servico.inicializar()
+    assert {o.codigo: o.obra_holding for o in servico.obras()} == {"evans": "J012N", "berrini": "J011N"}
 
 
 def test_lancamentos_da_rubrica_somam_a_linha_do_resumo(ambiente):
