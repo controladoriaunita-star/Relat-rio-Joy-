@@ -93,10 +93,32 @@ COLUNA_EMPRESA_DA_SPE = {"custos_spe": "Empresa", "saidas": "Empresa_es", "entra
                          "recebidas": "Empresa", "saldos": "Empresa"}
 
 
+def _de_outra_obra(codigo: str, linha: dict, empresa: int | None, obra_holding: str | None) -> str | None:
+    """Motivo para descartar a linha por ser de outra obra (None = é desta obra).
+
+    As obras não compartilham dados: além das tabelas da SPE (coluna de empresa), as
+    Transferências só entram quando a SPE da obra é um dos lados, e os Custos NN's (pagos pela
+    holding) só com o código da obra na holding (`obra_holding`)."""
+    if empresa is None:                       # sem obra (regressão da planilha): nada é filtrado
+        return None
+    if codigo == "transferencias":
+        lados = {_inteiro(linha.get("Empresa_tb")), _inteiro(linha.get("EmpresaCred_tb"))}
+        if empresa not in lados:
+            return f"{_texto(linha.get('Empresa_tb')) or '?'} → {_texto(linha.get('EmpresaCred_tb')) or '?'}"
+    elif codigo == "custos_nn":
+        obra_linha = (_texto(linha.get("Obra")) or "").strip()
+        if not obra_holding:
+            return "obra sem código na holding"
+        if obra_linha.casefold() != obra_holding.strip().casefold():
+            return f"obra {obra_linha or '(vazia)'}"
+    return None
+
+
 def normalizar(codigo: str, linhas: list[dict], depara: dict[str, str],
-               empresa: int | None = None) -> ResultadoFonte:
+               empresa: int | None = None, obra_holding: str | None = None) -> ResultadoFonte:
     """`empresa` = código UAU da SPE da obra: linhas com outro código de empresa (ex.: dados de
-    outra obra que ficaram na consulta) são descartadas e contadas em `outra_empresa`."""
+    outra obra que ficaram na consulta) são descartadas e contadas em `outra_empresa`.
+    `obra_holding` = código da obra nos Custos NN's (ver _de_outra_obra)."""
     fonte = FONTES_POR_CODIGO[codigo]
     coluna_empresa = COLUNA_EMPRESA_DA_SPE.get(codigo) if empresa is not None else None
     resultado = ResultadoFonte(linhas_lidas=len(linhas))
@@ -114,6 +136,10 @@ def normalizar(codigo: str, linhas: list[dict], depara: dict[str, str],
             if codigo_empresa != empresa:
                 resultado.outra_empresa[codigo_empresa] = resultado.outra_empresa.get(codigo_empresa, 0) + 1
                 continue
+        motivo = _de_outra_obra(codigo, linha, empresa, obra_holding)
+        if motivo:
+            resultado.outra_empresa[motivo] = resultado.outra_empresa.get(motivo, 0) + 1
+            continue
         classificacao = concat = None
         if fonte.chave:
             concat = chave_concat(fonte, linha)

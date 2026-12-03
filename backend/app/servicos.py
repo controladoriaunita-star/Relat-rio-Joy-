@@ -73,6 +73,16 @@ class Servico:
                 if obra.codigo not in existentes:
                     con.execute("INSERT INTO obras (codigo, nome, ordem, ativo, config) VALUES (?, ?, ?, 1, ?)",
                                 (obra.codigo, obra.nome, obra.ordem, para_json(self._config_da_obra(obra))))
+            # Obras que já existiam antes do campo "código da obra na holding" (Custos NN's): sem ele,
+            # nenhuma linha NN entraria na obra. Só preenche quando está vazio.
+            padrao = {o.codigo: o for o in OBRAS_PADRAO}
+            for linha in con.execute("SELECT codigo, config FROM obras").fetchall():
+                config_obra = json.loads(linha["config"] or "{}")
+                if linha["codigo"] in padrao and not config_obra.get("obra_holding") \
+                        and padrao[linha["codigo"]].obra_holding:
+                    config_obra["obra_holding"] = padrao[linha["codigo"]].obra_holding
+                    con.execute("UPDATE obras SET config = ? WHERE codigo = ?",
+                                (para_json(config_obra), linha["codigo"]))
         for obra in self.obras(incluir_inativas=True):
             self.obra(obra.codigo).inicializar()
         self._semear_permissoes()
@@ -138,7 +148,8 @@ class Servico:
         if modelo not in MODELOS:
             raise ErroNegocio("Modelo de controle inválido.")
         try:
-            obra = Obra(codigo, nome, empresa_spe=inteiro("empresa_spe"), cliente_investidor=inteiro("cliente_investidor"),
+            obra = Obra(codigo, nome, empresa_spe=inteiro("empresa_spe"), obra_holding=texto("obra_holding"),
+                        cliente_investidor=inteiro("cliente_investidor"),
                         historico_aporte_investidor=texto("historico_aporte_investidor"),
                         graph_item_id=texto("graph_item_id"), arquivo_excel=texto("arquivo_excel"),
                         abas={k: str(v).strip() for k, v in (dados.get("abas") or {}).items()
@@ -710,7 +721,7 @@ class ServicoObra:
                 valores = (tabelas_excel[codigo] if origem == "excel"
                            else self.graph.ler_aba(self.obra.graph_item_id, self.obra.aba(fonte)))
                 avaliacao = normalizar(codigo, tabela_para_dicts(valores), depara.get(codigo, {}),
-                                       self.obra.empresa_spe)
+                                       self.obra.empresa_spe, self.obra.obra_holding)
                 if not valores:
                     status, mensagem = "erro", "A aba voltou vazia."
                 elif avaliacao.colunas_ausentes:
@@ -1017,7 +1028,19 @@ class ServicoObra:
         caminho = caminho or self.obra.caminho_excel
         if not caminho or not caminho.exists():
             raise ErroNegocio(f"Planilha da obra {self.obra.nome} não encontrada.")
+        if self.obra.empresa_spe is None:
+            raise ErroNegocio(f"Cadastre a empresa SPE da obra {self.obra.nome} antes da carga da planilha.")
         planilha = ler_planilha(caminho)
+        relatorio = {"obra": self.codigo, "depara": 0, "ignorados": {}}
+        # DePara, viabilidade e projeção não têm a empresa nas linhas: se forem iguais aos de outra obra
+        # (planilha copiada de outra obra), não entram — as obras não compartilham dados.
+        depara_novo = {(codigo, str(concat).casefold(), classificacao)
+                       for codigo, pares in planilha.depara.items() for concat, classificacao in pares
+                       if concat is not None and classificacao_valida(classificacao) is not None}
+        igual = self._obra_com_os_mesmos_dados("depara", depara_novo)
+        if igual:
+            relatorio["ignorados"]["depara"] = f"igual ao DePara da obra {igual}"
+            planilha.depara = {}
         importados = 0
         with self.banco.transacao() as con:
             for codigo, pares in planilha.depara.items():
@@ -1030,13 +1053,46 @@ class ServicoObra:
                                 (self.codigo, codigo, str(concat).casefold(), str(concat), classificacao, agora()))
                     importados += 1
         self.atualizar_fontes("excel", None, tabelas_excel=planilha.tabelas)
-        relatorio = {"obra": self.codigo, "depara": importados}
+        relatorio["depara"] = importados
         if importar_viabilidade and planilha.viabilidade:
-            self.salvar_viabilidade(planilha.viabilidade, None)
-            relatorio["viabilidade_total"] = round(sum(planilha.viabilidade.values()), 2)
+            viabilidade = {(r, round(float(v), 2)) for r, v in planilha.viabilidade.items() if v}
+            igual = self._obra_com_os_mesmos_dados("viabilidade", viabilidade)
+            if igual:
+                relatorio["ignorados"]["viabilidade"] = f"igual à viabilidade da obra {igual}"
+            else:
+                self.salvar_viabilidade(planilha.viabilidade, None)
+                relatorio["viabilidade_total"] = round(sum(planilha.viabilidade.values()), 2)
         if importar_projecao:
-            relatorio["projecao"] = self._importar_projecao(planilha.projecao)
+            projecao = {(p.descricao.casefold(), p.data.isoformat(), round(p.valor, 2)) for p in planilha.projecao
+                        if p.tipo == TIPO_PROJETADO and p.valor and p.descricao and p.data}
+            igual = self._obra_com_os_mesmos_dados("projecao", projecao)
+            if igual:
+                relatorio["ignorados"]["projecao"] = f"igual à projeção da obra {igual}"
+            else:
+                relatorio["projecao"] = self._importar_projecao(planilha.projecao)
         return relatorio
+
+    def _dados_da_obra(self, tipo: str, codigo: str) -> set:
+        """DePara, viabilidade ou projeção de uma obra, no mesmo formato usado na carga da planilha."""
+        if tipo == "depara":
+            return {(l["fonte"], l["concat"].casefold(), l["classificacao"]) for l in self.banco.todos(
+                "SELECT fonte, concat, classificacao FROM depara WHERE obra = ?", codigo)}
+        if tipo == "viabilidade":
+            return {(r, round(float(v), 2)) for r, v in (self.banco.parametro(codigo, "viabilidade", {}) or {}).items() if v}
+        return {(l["nome"].casefold(), l["mes"], round(l["valor"], 2)) for l in self.banco.todos(
+            "SELECT l.nome, p.mes, p.valor FROM projecoes p JOIN linhas_projecao l ON l.id = p.linha_id "
+            "JOIN setores s ON s.id = l.setor_id WHERE s.obra = ? AND p.valor <> 0", codigo)}
+
+    def _obra_com_os_mesmos_dados(self, tipo: str, novos: set) -> str | None:
+        """Nome da outra obra que já tem metade ou mais destes dados (DePara, viabilidade ou projeção)."""
+        if not novos:
+            return None
+        for outra in self.servico.obras(incluir_inativas=True):
+            if outra.codigo == self.codigo:
+                continue
+            if len(novos & self._dados_da_obra(tipo, outra.codigo)) * 2 >= len(novos):
+                return outra.nome
+        return None
 
     def _importar_projecao(self, projecao: list[LinhaProjecao]) -> dict:
         """Importa as linhas "Projetado" da Projeção_2 para as linhas cadastradas da obra.

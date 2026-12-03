@@ -20,6 +20,9 @@ class Obra:
     codigo: str                                   # identificador na URL e no banco (ex.: "evans")
     nome: str                                     # nome exibido (ex.: "Evans")
     empresa_spe: int | None = None                # código da SPE no UAU (Evans 73, Berrini 67)
+    # Código da obra nos Custos NN's (pagos pela holding, empresa 10): Evans J012N, Berrini J011N.
+    # Só entram na obra as linhas NN com este código; sem ele, nenhuma linha NN entra.
+    obra_holding: str | None = None
     cliente_investidor: int | None = None         # Recebidas[CódigoCliente] que é aporte do investidor
     historico_aporte_investidor: str | None = None   # Controle Entradas[HistLanc_es] do aporte
     graph_item_id: str | None = None              # arquivo "BD´s_JOY_<OBRA>" na pasta 06 - API
@@ -57,14 +60,14 @@ CODIGO_VALIDO = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 
 # Carga inicial. Os valores ficam no banco e são editados pela tela.
 OBRAS_PADRAO = [
-    Obra("evans", "Evans", empresa_spe=73, cliente_investidor=8213,
+    Obra("evans", "Evans", empresa_spe=73, obra_holding="J012N", cliente_investidor=8213,
          historico_aporte_investidor="APORTE Bapema Kalil Evans I Spe Ltda",
          graph_item_id="01UQIHIUUULNCLXTBFYFBJU2OHULC6J4JV",
          arquivo_excel="Controle - Joy+ Evans.xlsm", ordem=0),
     # Cliente investidor e histórico do aporte da Berrini ainda não foram definidos
     # (a planilha dela ainda traz os da Evans nas fórmulas). O arquivo do SharePoint dela
     # usa os nomes de aba da planilha de controle em três fontes.
-    Obra("berrini", "Berrini", empresa_spe=67,
+    Obra("berrini", "Berrini", empresa_spe=67, obra_holding="J011N",
          graph_item_id="01UQIHIUS2VNXRZMM4HRAIZUPOG3JFPH7A",
          arquivo_excel="Controle - Joy+ Berrini.xlsm",
          abas={"custos_nn": "Custos_NN's", "transferencias": "Transferência Bancária", "recebidas": "Recebidos"},
