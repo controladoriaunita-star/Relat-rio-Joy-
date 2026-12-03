@@ -12,7 +12,9 @@ const GRUPOS = [
   { id: 'custo', total: 43, titulo: 'Total de Custos' },
   { id: 'aporte' },
 ];
-const CAMPOS = ['pago_ate', 'pago_mes', 'a_pagar', 'projetado_mes', 'projetado_proximo', 'total_mes'];
+const CAMPOS = ['pago_ate', 'pago_mes', 'a_pagar', 'projetado_mes', 'projetado_proximo', 'total_mes', 'pagar_projetado'];
+/** Coluna "A Pagar + Projetado Mês": calculada na tela a partir das colunas da planilha. */
+const comPagarProjetado = (l) => ('a_pagar' in l ? { ...l, pagar_projetado: (l.a_pagar || 0) + (l.projetado_mes || 0) } : l);
 
 // ------------------------------------------------------------------ tabela (colunas B:U)
 // Como o formato contábil da planilha: zero aparece como "-".
@@ -48,9 +50,9 @@ function titulo(texto) {
 
 function tabela(d) {
   const t = d.titulos;
-  let corpo = linhaTabela({ ...d.total, rubrica: 'Total' }, 'grande');
+  let corpo = linhaTabela(comPagarProjetado({ ...d.total, rubrica: 'Total' }), 'grande');
   for (const g of GRUPOS) {
-    const linhas = d.linhas.filter((l) => l.grupo === g.id && l.linha_excel !== g.total);
+    const linhas = d.linhas.filter((l) => l.grupo === g.id && l.linha_excel !== g.total).map(comPagarProjetado);
     corpo += linhas.map((l) => linhaTabela(l)).join('');
     if (g.total) {
       const total = somaGrupo(linhas);
@@ -59,11 +61,12 @@ function tabela(d) {
     }
   }
   return `<div class="sheet tabela-resumo"><table>
-    <colgroup><col class="c-rubrica" /><col class="c-viab" /><col class="c-pct" />${'<col />'.repeat(6)}</colgroup><thead><tr>
+    <colgroup><col class="c-rubrica" /><col class="c-viab" /><col class="c-pct" />${'<col />'.repeat(7)}</colgroup><thead><tr>
       <th class="first">Rubricas</th><th>Valor Viabilidade</th><th>% Consumido</th>
       <th>${titulo(t.pago_ate)}</th><th>${titulo(t.pago_mes)}</th><th>${titulo(t.a_pagar)}</th>
       <th>Projetado Mês</th><th>${titulo(t.projetado_proximo)}</th>
-      <th title="Pago no mês + contas a pagar">Total Mês <small>(Pago + A Pagar)</small></th></tr></thead>
+      <th title="Pago no mês + contas a pagar">Total Mês <small>(Pago + A Pagar)</small></th>
+      <th title="Contas a pagar + projetado do mês">A Pagar + Projetado <small>(Mês)</small></th></tr></thead>
     <tbody>${corpo}</tbody></table></div>`;
 }
 
