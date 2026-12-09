@@ -170,3 +170,62 @@ def normalizar(codigo: str, linhas: list[dict], depara: dict[str, str],
                                    como_numero(linha["Valor_Líquido"]), data)
         resultado.registros.append(registro)
     return resultado
+
+
+def _juntar(valores: dict[str, None], limite: int = 3) -> str | None:
+    """Textos distintos na ordem em que apareceram, no máximo `limite` (o resto vira "+n")."""
+    textos = list(valores)
+    if not textos:
+        return None
+    return " · ".join(textos[:limite]) + (f" (+{len(textos) - limite})" if len(textos) > limite else "")
+
+
+def listar_processos(codigo: str, linhas: list[dict], depara: dict[str, str],
+                     empresa: int | None = None, obra_holding: str | None = None) -> list[dict]:
+    """Processos de uma fonte de custos: uma linha por chave do DePara (o que se classifica), com o
+    valor somado dos lançamentos, a classificação atual (DePara ou coluna da planilha) e as
+    pendências. Usa os mesmos filtros de obra do `normalizar`; o que ele deixa de fora, fica fora."""
+    fonte = FONTES_POR_CODIGO[codigo]
+    if not fonte.chave or (linhas and any(c not in linhas[0] for c in fonte.colunas)):
+        return []
+    coluna_empresa = COLUNA_EMPRESA_DA_SPE.get(codigo) if empresa is not None else None
+    grupos: dict[str, dict] = {}
+    for linha in linhas:
+        if fora_da_tabela(fonte, linha):
+            continue
+        if coluna_empresa and not _vazio(linha.get(coluna_empresa)) and _inteiro(linha[coluna_empresa]) != empresa:
+            continue
+        if _de_outra_obra(codigo, linha, empresa, obra_holding):
+            continue
+        concat = chave_concat(fonte, linha)
+        grupo = grupos.get(concat)
+        if grupo is None:
+            classificacao, origem = depara.get(concat.casefold()), "depara"
+            if classificacao is None:
+                classificacao, origem = classificacao_valida(linha.get("Classificação")), "planilha"
+            grupo = grupos[concat] = {
+                "concat": concat, "processo": texto_concat(linha.get("NProcesso")),
+                "documento": texto_concat(linha.get("DocFiscal")) or None, "data": None, "valor": 0.0,
+                "linhas": 0, "status": set(), "fornecedores": {}, "descricoes": {},
+                "classificacao": classificacao, "origem": origem if classificacao else None}
+        data = como_data(linha["DataPagamento"])
+        if data and (grupo["data"] is None or data > grupo["data"]):
+            grupo["data"] = data
+        grupo["valor"] += como_numero(linha["TotalLiquido"])
+        grupo["linhas"] += 1
+        if not _vazio(linha.get("Status")):
+            grupo["status"].add(str(linha["Status"]).strip())
+        for chave, coluna in (("fornecedores", "Fornecedor"), ("descricoes", "Insumo")):
+            if not _vazio(linha.get(coluna)):
+                grupo[chave][str(linha[coluna]).strip()] = None
+
+    processos = []
+    for g in grupos.values():
+        status = g.pop("status")
+        g["status"] = next(iter(status)) if len(status) == 1 else ("Misto" if status else None)
+        g["fornecedor"], g["descricao"] = _juntar(g.pop("fornecedores")), _juntar(g.pop("descricoes"), 2)
+        g["valor"] = round(g["valor"], 2)
+        g["data"] = g["data"].isoformat() if g["data"] else None
+        processos.append(g)
+    processos.sort(key=lambda p: (p["data"] or "", p["concat"]), reverse=True)
+    return processos

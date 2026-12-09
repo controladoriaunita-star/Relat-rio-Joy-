@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import date
 
 import requests
@@ -27,7 +27,9 @@ from .excel_funcoes import chave_texto, como_data, eomonth, meses_entre, texto_i
 from .fontes.definicoes import FONTES, FONTES_POR_CODIGO
 from .fontes.graph import ClienteGraph, ErroGraph
 from .fontes.montagem import montar_base
-from .fontes.normalizacao import classificacao_valida, montar_depara, normalizar, tabela_para_dicts
+from .fontes.normalizacao import (chave_concat, classificacao_valida, listar_processos, montar_depara, normalizar,
+                                  tabela_para_dicts)
+from .fontes.relatorio_pdf import ErroRelatorio, ler_relatorio, para_tabela
 from .motor import dashboards as painel_dashboards
 from .motor.aportes import aportes_ate
 from .motor.base import Base, LinhaProjecao
@@ -39,6 +41,10 @@ TIPO_PROJETADO = "Projetado"
 TIPO_PROJETADO_TOTAL = "Projetado Total"
 EMAIL_VALIDO = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 MAX_DESTINATARIOS = 30
+# Fontes cujos lançamentos são "processos" a classificar nas rubricas da viabilidade.
+FONTES_DE_PROCESSOS = ("custos_spe", "custos_nn")
+MAX_PROCESSOS_POR_LOTE = 5000
+MAX_CARGAS_GUARDADAS = 30
 
 
 class ErroNegocio(Exception):
@@ -794,13 +800,137 @@ class ServicoObra:
         if not classificacao.strip():
             raise ErroNegocio("Informe a classificação.")
         with self.banco.transacao() as con:
-            con.execute("INSERT INTO depara (obra, fonte, chave, concat, classificacao, atualizado_por, atualizado_em) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (obra, fonte, chave) DO UPDATE SET "
-                        "classificacao = excluded.classificacao, atualizado_por = excluded.atualizado_por, "
-                        "atualizado_em = excluded.atualizado_em",
-                        (self.codigo, codigo, concat.casefold(), concat, classificacao, usuario["login"], agora()))
+            self._gravar_depara(con, codigo, concat, classificacao, usuario)
             self._registrar(con, usuario, "depara.classificar",
                             {"fonte": codigo, "concat": concat, "classificacao": classificacao})
+
+    def _gravar_depara(self, con, codigo: str, concat: str, classificacao: str, usuario: dict) -> None:
+        con.execute("INSERT INTO depara (obra, fonte, chave, concat, classificacao, atualizado_por, atualizado_em) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (obra, fonte, chave) DO UPDATE SET "
+                    "classificacao = excluded.classificacao, atualizado_por = excluded.atualizado_por, "
+                    "atualizado_em = excluded.atualizado_em",
+                    (self.codigo, codigo, concat.casefold(), concat, classificacao, usuario["login"], agora()))
+
+    # ---------------------------------------------------------------- processos (classificação)
+    def _processos_da_fonte(self, codigo: str, depara: dict[str, dict[str, str]]) -> tuple[list[dict], dict | None]:
+        """Processos da última carga válida da fonte e a própria carga (None = nunca carregada)."""
+        carga = self._ultima_carga_ok(codigo)
+        if not carga or not carga["dados"]:
+            return [], carga
+        return listar_processos(codigo, tabela_para_dicts(json.loads(carga["dados"])), depara.get(codigo, {}),
+                                self.obra.empresa_spe, self.obra.obra_holding), carga
+
+    def processos(self) -> dict:
+        """Base de apoio da classificação: todos os processos das fontes de custos, classificados ou não,
+        com as rubricas da viabilidade da obra como únicas opções de classificação."""
+        depara = {k: montar_depara(v) for k, v in self.depara().items()}
+        nomes = self.nomes_rubricas()
+        validas = {chave_texto(n) for n in nomes}
+        fontes = []
+        for codigo in FONTES_DE_PROCESSOS:
+            itens, carga = self._processos_da_fonte(codigo, depara)
+            for item in itens:
+                item["rubrica_valida"] = chave_texto(item["classificacao"]) in validas if item["classificacao"] else None
+            fontes.append({"codigo": codigo, "titulo": FONTES_POR_CODIGO[codigo].titulo, "processos": itens,
+                           "origem": carga["origem"] if carga else None,
+                           "carga_em": carga["iniciado_em"] if carga else None})
+        return {"fontes": fontes, "rubricas": nomes, "empresa_spe": self.obra.empresa_spe,
+                "importacao_pdf": not self.obra.graph_item_id}
+
+    def classificar_lote(self, codigo: str, concats: list[str], classificacao: str, usuario: dict) -> int:
+        """Classifica vários processos de uma vez numa rubrica da viabilidade (vale a escolha de rubrica
+        da obra, sem diferença de caixa ou espaços). Devolve quantos processos foram classificados."""
+        if codigo not in FONTES_DE_PROCESSOS:
+            raise ErroNegocio("Esta fonte não tem classificação de processos.")
+        rubrica = next((n for n in self.nomes_rubricas() if chave_texto(n) == chave_texto(classificacao)), None)
+        if not rubrica:
+            raise ErroNegocio("Classifique apenas nas rubricas da viabilidade desta obra.")
+        concats = list(dict.fromkeys(concats))
+        if not concats:
+            raise ErroNegocio("Selecione ao menos um processo.")
+        if len(concats) > MAX_PROCESSOS_POR_LOTE:
+            raise ErroNegocio(f"Classifique até {MAX_PROCESSOS_POR_LOTE} processos por vez.")
+        existentes = {p["concat"] for p in self._processos_da_fonte(
+            codigo, {k: montar_depara(v) for k, v in self.depara().items()})[0]}
+        ausentes = [c for c in concats if c not in existentes]
+        if ausentes:
+            raise ErroNegocio(f"{len(ausentes)} processo(s) não estão mais nesta fonte (ex.: {ausentes[0]}). "
+                              "Atualize a tela e tente de novo.")
+        with self.banco.transacao() as con:
+            for concat in concats:
+                self._gravar_depara(con, codigo, concat, rubrica, usuario)
+            self._registrar(con, usuario, "depara.classificar_lote",
+                            {"fonte": codigo, "classificacao": rubrica, "quantidade": len(concats),
+                             "processos": concats[:20]})
+        return len(concats)
+
+    def importar_relatorio_custos(self, conteudo: bytes, nome_arquivo: str, confirmar: bool, usuario: dict) -> dict:
+        """Custos de uma obra sem base no ERP, vindos do relatório "Contas Pagas (por Data)" (PDF).
+
+        Sem `confirmar` só lê e mostra o que seria importado. Confirmado, o relatório substitui a
+        carga de Custos SPE da obra (o relatório é a fonte; a classificação já feita fica no DePara
+        e vale de novo para os mesmos lançamentos). Só vale para obras sem arquivo no SharePoint."""
+        if self.obra.graph_item_id:
+            raise ErroNegocio("Esta obra lê os custos do arquivo do SharePoint. O relatório em PDF é para "
+                              "obras sem base no ERP.")
+        try:
+            relatorio = ler_relatorio(conteudo)
+        except ErroRelatorio as erro:
+            raise ErroNegocio(str(erro)) from erro
+        if len(relatorio.empresas) != 1:
+            raise ErroNegocio("O relatório tem mais de uma empresa (" + ", ".join(map(str, relatorio.empresas))
+                              + "). Exporte um relatório por empresa.")
+        empresa, nome_empresa = next(iter(relatorio.empresas.items()))
+        if self.obra.empresa_spe not in (None, empresa):
+            raise ErroNegocio(f"O relatório é da empresa {empresa} ({nome_empresa}), mas a SPE desta obra é "
+                              f"{self.obra.empresa_spe}. Confira o arquivo, ou ajuste a SPE em Configurar, "
+                              "na tela inicial.")
+        tabela = para_tabela(relatorio)
+        avaliacao = normalizar("custos_spe", tabela_para_dicts(tabela),
+                               montar_depara(self.depara().get("custos_spe", [])), empresa)
+        fonte = FONTES_POR_CODIGO["custos_spe"]
+        chaves = {chave_concat(fonte, l) for l in tabela_para_dicts(tabela)}
+        anterior = self._ultima_carga_ok("custos_spe")
+        chaves_anteriores = ({chave_concat(fonte, l) for l in tabela_para_dicts(json.loads(anterior["dados"]))}
+                             if anterior and anterior["dados"] else set())
+        resumo = {
+            "arquivo": nome_arquivo, "empresa": {"codigo": empresa, "nome": nome_empresa},
+            "obras": relatorio.obras, "paginas": relatorio.paginas,
+            "periodo": {"inicio": relatorio.periodo[0], "fim": relatorio.periodo[1]},
+            "lancamentos": len(relatorio.lancamentos), "valor_lido": relatorio.total_lido,
+            "valor_relatorio": relatorio.total_relatorio, "conferido": relatorio.conferido,
+            "divergencias": relatorio.divergencias, "problemas": relatorio.problemas[:10],
+            "primeira_baixa": min(l.data_baixa for l in relatorio.lancamentos),
+            "ultima_baixa": max(l.data_baixa for l in relatorio.lancamentos),
+            "classificados": len(avaliacao.registros), "pendentes": len(avaliacao.pendentes),
+            "valor_pendente": round(sum(p["TotalLiquido"] for p in avaliacao.pendentes), 2),
+            "anterior": {"em": anterior["iniciado_em"], "linhas": anterior["linhas"], "origem": anterior["origem"]}
+                        if anterior else None,
+            "novos": len(chaves - chaves_anteriores), "removidos": len(chaves_anteriores - chaves),
+            "define_spe": self.obra.empresa_spe is None,
+        }
+        if not confirmar:
+            return {**resumo, "confirmado": False}
+        if not relatorio.conferido:
+            raise ErroNegocio("O relatório não fechou com os totais impressos nele; nada foi importado. "
+                              "Confira o arquivo ou exporte-o de novo do Sienge.")
+        with self.banco.transacao() as con:
+            if self.obra.empresa_spe is None:        # a primeira importação define a SPE da obra
+                con.execute("UPDATE obras SET config = ? WHERE codigo = ?",
+                            (para_json(Servico._config_da_obra(replace(self.obra, empresa_spe=empresa))),
+                             self.codigo))
+            con.execute("INSERT INTO cargas (obra, fonte, origem, iniciado_em, duracao_s, status, linhas, "
+                        "mensagem, dados) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (self.codigo, "custos_spe", "pdf", agora(), None, "ok", len(tabela) - 1,
+                         f"{nome_arquivo} · {relatorio.periodo[0]:%d/%m/%Y} a {relatorio.periodo[1]:%d/%m/%Y}",
+                         para_json(tabela)))
+            con.execute("DELETE FROM cargas WHERE obra = ? AND fonte = ? AND id NOT IN (SELECT id FROM cargas "
+                        "WHERE obra = ? AND fonte = ? ORDER BY id DESC LIMIT ?)",
+                        (self.codigo, "custos_spe", self.codigo, "custos_spe", MAX_CARGAS_GUARDADAS))
+            self._registrar(con, usuario, "fonte.importar_pdf",
+                            {"fonte": "custos_spe", "arquivo": nome_arquivo, "lancamentos": len(tabela) - 1,
+                             "valor": relatorio.total_lido, "empresa": empresa})
+        return {**resumo, "confirmado": True}
 
     # ---------------------------------------------------------------- saldos bancários
     def listar_saldos(self) -> list[dict]:

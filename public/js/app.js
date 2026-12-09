@@ -9,6 +9,7 @@ import * as dashboards from './telas/dashboards.js';
 import * as painel from './telas/painel.js';
 import * as projecao from './telas/projecao.js';
 import * as apis from './telas/apis.js';
+import * as processos from './telas/processos.js';
 
 const ABAS = [
   { id: 'resumo', titulo: 'Resumo', tela: resumo, permissao: 'resumo.ver' },
@@ -16,6 +17,7 @@ const ABAS = [
   { id: 'dashboards', titulo: 'Dashboards', tela: dashboards, permissao: 'dashboards.ver' },
   { id: 'painel', titulo: 'Painel', tela: painel, permissao: 'painel.ver' },
   { id: 'projecao', titulo: 'Projeção', tela: projecao, permissao: 'projecao.ver' },
+  { id: 'processos', titulo: 'Processos', tela: processos, permissao: 'apis.ver' },
   { id: 'apis', titulo: "API's", tela: apis, permissao: 'apis.ver' },
 ];
 const raiz = document.getElementById('raiz');

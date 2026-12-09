@@ -54,6 +54,17 @@ class Classificacao(BaseModel):
     classificacao: str
 
 
+class ClassificacaoLote(BaseModel):
+    concats: list[str]
+    classificacao: str
+
+
+class ImportacaoCustos(BaseModel):
+    nome_arquivo: str = "relatorio.pdf"
+    pdf_base64: str
+    confirmar: bool = False         # falso: só confere o relatório e mostra o que seria importado
+
+
 class NovoUsuario(BaseModel):
     email: str
     nome: str
@@ -363,6 +374,25 @@ def criar_app(servico: Servico | None = None, verificador: auth.Verificador | No
                     usuario: dict = Depends(exigir("fontes.classificar"))):
         so.classificar(codigo, dados.concat, dados.classificacao, usuario)
         return {"ok": True}
+
+    @obra.get("/processos")
+    def processos(so: ServicoObra = Depends(servico_obra), _: dict = Depends(exigir("apis.ver"))):
+        return so.processos()
+
+    @obra.post("/fontes/{codigo}/classificar-lote")
+    def classificar_lote(codigo: str, dados: ClassificacaoLote, so: ServicoObra = Depends(servico_obra),
+                         usuario: dict = Depends(exigir("fontes.classificar"))):
+        return {"classificados": so.classificar_lote(codigo, dados.concats, dados.classificacao, usuario)}
+
+    @obra.post("/importacoes/custos-pdf")
+    def importar_custos_pdf(dados: ImportacaoCustos, so: ServicoObra = Depends(servico_obra),
+                            usuario: dict = Depends(exigir("fontes.atualizar"))):
+        try:
+            pdf = base64.b64decode(dados.pdf_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(422, "PDF inválido.")
+        return so.importar_relatorio_custos(pdf, dados.nome_arquivo.strip()[:200] or "relatorio.pdf",
+                                            dados.confirmar, usuario)
 
     @obra.get("/saldos")
     def saldos(so: ServicoObra = Depends(servico_obra), _: dict = Depends(exigir("apis.ver"))):

@@ -742,3 +742,15 @@ main { padding: 24px var(--gutter) 96px; }
 .destinatario small { white-space: nowrap; }
 .destinatario .remover { padding: 0 8px; }
 .nota-envio { color: var(--muted); font-size: 12px; }
+
+/* Aba Processos: seleção em lote, tabela de apoio e resumo da importação do PDF */
+.proc-lote { display: none; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; margin-bottom: 12px;
+  border: 1px solid var(--color-primary); border-radius: var(--r-control); background: var(--color-primary-soft); }
+.proc-lote.on { display: flex; }
+.proc-tabela { max-height: 62vh; }
+.proc-tabela .proc-marca { width: 34px; text-align: center; padding-right: 4px; }
+.proc-tabela input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--color-primary); cursor: pointer; }
+.sheet td.proc-texto { max-width: 360px; white-space: normal; text-align: left; }
+.proc-resumo { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.proc-resumo dt { color: var(--muted); font-size: 13px; }
+.proc-resumo dd { margin: 0; font-variant-numeric: tabular-nums; }
