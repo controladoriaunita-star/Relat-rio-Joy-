@@ -4,6 +4,7 @@ import { montarViabilidade } from './viabilidade.js';
 import { api, carregando, erroToast, esc, fmt, modal, toast } from '../util.js';
 
 let subAba = 'fontes';
+const ORIGENS = { graph: 'SharePoint', excel: 'Excel', pdf: 'PDF' };
 
 function statusFonte(f) {
   if (!f.ultima) return ['b-neutral', 'Sem carga'];
@@ -25,7 +26,7 @@ function cartaoFonte(f, podeClassificar) {
       <dt>Registros usados no cálculo</dt><dt>Valor total</dt>
       <dd>${f.registros}</dd><dd>${fmt.numero(f.valor_total)}</dd>
       <dt>Última carga válida</dt><dt>Origem · duração</dt>
-      <dd>${ok ? fmt.dataHora(ok.iniciado_em) : '—'}</dd><dd>${ok ? `${ok.origem === 'graph' ? 'SharePoint' : 'Excel'} · ${ok.duracao_s}s` : '—'}</dd>
+      <dd>${ok ? fmt.dataHora(ok.iniciado_em) : '—'}</dd><dd>${ok ? `${ORIGENS[ok.origem] || 'Excel'}${ok.duracao_s != null ? ` · ${ok.duracao_s}s` : ''}` : '—'}</dd>
     </dl>
     ${Object.keys(f.outra_empresa || {}).length ? `<div class="alert a-warning" style="margin-top:10px"><b>Linhas de outra empresa ou obra descartadas</b>
       <div>${Object.entries(f.outra_empresa).map(([emp, n]) => `${n} linha(s) ${/^\d+$/.test(emp) ? `da empresa ${esc(emp)}` : `(${esc(emp)})`}`).join(' · ')}.
@@ -82,9 +83,9 @@ async function fontes(el, ctx) {
     <p class="sub" style="margin-top:28px">Últimas cargas</p>
     <div class="sheet"><table><thead><tr><th class="first">Fonte</th><th>Data</th><th>Origem</th><th>Status</th><th>Linhas</th><th>Duração</th><th style="text-align:left">Mensagem</th></tr></thead>
       <tbody>${dados.fontes.flatMap((f) => f.historico.slice(0, 3).map((c) => `<tr><td class="first">${esc(f.titulo)}</td>
-        <td>${fmt.dataHora(c.iniciado_em)}</td><td>${c.origem === 'graph' ? 'SharePoint' : 'Excel'}</td>
+        <td>${fmt.dataHora(c.iniciado_em)}</td><td>${ORIGENS[c.origem] || 'Excel'}</td>
         <td><span class="badge ${c.status === 'ok' ? 'b-success' : 'b-error'}">${c.status === 'ok' ? 'OK' : 'Erro'}</span></td>
-        <td>${c.linhas ?? '—'}</td><td>${c.duracao_s ?? '—'}s</td><td style="text-align:left;white-space:normal;min-width:260px">${esc(c.mensagem || '')}</td></tr>`)).join('')}</tbody></table></div>`;
+        <td>${c.linhas ?? '—'}</td><td>${c.duracao_s != null ? `${c.duracao_s}s` : '—'}</td><td style="text-align:left;white-space:normal;min-width:260px">${esc(c.mensagem || '')}</td></tr>`)).join('')}</tbody></table></div>`;
 
   const atualizar = async (origem, botao) => {
     botao.disabled = true;
